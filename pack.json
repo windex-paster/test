@@ -1,0 +1,10 @@
+{
+    "id": "com.mochyy.modules.deezer",
+    "name": "Deezer",
+    "version": "1.0.0",
+    "versionCode": 1,
+    "description": "Full-quality Deezer streaming with Blowfish CBC DRM decryption",
+    "author": "mochy-community",
+    "permissions": ["INTERNET", "STREAM_AUDIO"],
+    "sourceModule": true
+}
