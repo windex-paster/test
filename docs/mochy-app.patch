@@ -1,0 +1,177 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 21dde96..9efe454 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -532,6 +532,7 @@ dependencies {
+     implementation(project(":modules:applemusic"))
+     implementation(project(":modules:monochrome"))
+     implementation(project(":modules:jiosaavn"))
++    implementation(project(":modules:deezer"))
+     implementation(project(":modules:bridge"))
+ 
+ 
+diff --git a/app/src/main/kotlin/com/mochyy/mochymusic/modules/ModuleRegistry.kt b/app/src/main/kotlin/com/mochyy/mochymusic/modules/ModuleRegistry.kt
+index f239ba0..49ccff9 100644
+--- a/app/src/main/kotlin/com/mochyy/mochymusic/modules/ModuleRegistry.kt
++++ b/app/src/main/kotlin/com/mochyy/mochymusic/modules/ModuleRegistry.kt
+@@ -31,6 +31,7 @@ import com.mochyy.mochymusic.module.applemusic.AppleMusicModule
+ import com.mochyy.mochymusic.module.bridge.BridgedModule
+ import com.mochyy.mochymusic.module.jiosaavn.JioSaavnModule
+ import com.mochyy.mochymusic.module.monochrome.MonochromeModule
++import com.mochyy.modules.deezer.DeezerModule
+ import com.mochyy.mochymusic.modules.code.CodeModules
+ import com.mochyy.mochymusic.modules.code.CodeSkinModule
+ import com.mochyy.mochymusic.modules.local.LocalModule
+@@ -632,7 +633,9 @@ class ModuleRegistry @Inject constructor(
+     // ---- loading --------------------------------------------------------------------------------
+ 
+     private fun load(): List<Pair<MochyModule, ModuleOrigin>> {
+-        val builtIn = listOf<MochyModule>(AppleMusicModule(), MonochromeModule(), JioSaavnModule()).map { it to ModuleOrigin.BuiltIn }
++        // where folderFor() puts each module's folder: a module may hand back a file it saved there as its stream
++        ModuleUrlGuard.moduleDataRoot = File(context.filesDir, "module_data")
++        val builtIn = listOf<MochyModule>(AppleMusicModule(), MonochromeModule(), JioSaavnModule(), DeezerModule()).map { it to ModuleOrigin.BuiltIn }
+         val apps = discover()
+         val savedCode = savedCodeModules()
+         CodeModules.tidy(context, savedCode.map { it.optString("folder") }.toSet())
+@@ -760,7 +763,7 @@ class ModuleRegistry @Inject constructor(
+     }
+ 
+     companion object {
+-        private val BuiltInIds = setOf(AppleMusicModule.Id, MonochromeModule.Id, JioSaavnModule.Id)
++        private val BuiltInIds = setOf(AppleMusicModule.Id, MonochromeModule.Id, JioSaavnModule.Id, DeezerModule.Id)
+         private const val Tag = "ModuleRegistry"
+         private const val WebModulesKey = "web_modules"
+         private const val LocalModulesKey = "local_modules"
+diff --git a/app/src/main/kotlin/com/mochyy/mochymusic/modules/SourceModules.kt b/app/src/main/kotlin/com/mochyy/mochymusic/modules/SourceModules.kt
+index 229dc6f..e43a5d8 100644
+--- a/app/src/main/kotlin/com/mochyy/mochymusic/modules/SourceModules.kt
++++ b/app/src/main/kotlin/com/mochyy/mochymusic/modules/SourceModules.kt
+@@ -181,7 +181,7 @@ class SourceModules @Inject constructor(
+                 if (result == null && answer.isActive) android.util.Log.i(Tag, "$id took longer than ${ModuleTimeoutMs / 1000} s for ${track?.title}, moving on")
+                 when (result) {
+                     is ResolveResult.Found -> {
+-                        val safe = ModuleUrlGuard.sanitizeStream(result.stream) ?: continue
++                        val safe = ModuleUrlGuard.sanitizeStream(result.stream, id) ?: continue
+                         if (!accept(id, safe)) continue
+                         android.util.Log.i(Tag, "$id: ${track?.title} -> ${safe.matched.title} (${safe.qualityLabel})")
+                         return@withContext Route.Module(module, safe)
+diff --git a/app/src/main/kotlin/com/mochyy/mochymusic/modules/security/ModuleUrlGuard.kt b/app/src/main/kotlin/com/mochyy/mochymusic/modules/security/ModuleUrlGuard.kt
+index 7ae1e68..82c3ef3 100644
+--- a/app/src/main/kotlin/com/mochyy/mochymusic/modules/security/ModuleUrlGuard.kt
++++ b/app/src/main/kotlin/com/mochyy/mochymusic/modules/security/ModuleUrlGuard.kt
+@@ -12,6 +12,7 @@ import okhttp3.Request
+ import okhttp3.RequestBody.Companion.toRequestBody
+ import timber.log.Timber
+ import java.io.ByteArrayOutputStream
++import java.io.File
+ import java.io.IOException
+ import java.net.Inet4Address
+ import java.net.Inet6Address
+@@ -248,8 +249,32 @@ internal object ModuleUrlGuard {
+         return null
+     }
+ 
++    /** files/module_data, set by ModuleRegistry; a module's own folder is <root>/<safe id> (ModuleRegistry.folderFor) */
++    @Volatile
++    var moduleDataRoot: File? = null
++
++    /**
++     * A `file://` stream is let through only when it is a file inside the folder Mochy gave that same
++     * module (a module that decrypts or remuxes and saves the result, like Deezer's striped files).
++     * Anything else on the phone (other modules' folders, Mochy's own files, content://) stays blocked.
++     */
++    fun ownModuleFile(url: String, moduleId: String?): File? {
++        if (moduleId == null || !url.startsWith("file:///")) return null
++        val root = moduleDataRoot ?: return null
++        val segment = ModuleSanitizer.safeSegment(moduleId)
++        val folder = ModuleSanitizer.safeChild(root, segment) ?: return null
++        val file = runCatching { File(URI(url)).canonicalFile }.getOrNull() ?: return null
++        val base = runCatching { folder.canonicalFile }.getOrNull() ?: return null
++        if (!file.path.startsWith(base.path + File.separator) || !file.isFile) return null
++        return file
++    }
++
+     // strips shady stream urls/headers before exoplayer or downloads ever touch them
+-    fun sanitizeStream(stream: SourceStream): SourceStream? {
++    fun sanitizeStream(stream: SourceStream, moduleId: String? = null): SourceStream? {
++        if (ownModuleFile(stream.url, moduleId) != null) {
++            // a local file: no request goes out, so no headers and no DRM ride along
++            return stream.copy(headers = emptyMap(), drm = null)
++        }
+         if (!isSafeRemoteUrl(stream.url)) {
+             Timber.tag(Tag).w("rejected unsafe stream url from %s", stream.sourceLabel)
+             return null
+diff --git a/app/src/main/kotlin/com/mochyy/mochymusic/playback/MusicService.kt b/app/src/main/kotlin/com/mochyy/mochymusic/playback/MusicService.kt
+index f765023..a6de1e6 100644
+--- a/app/src/main/kotlin/com/mochyy/mochymusic/playback/MusicService.kt
++++ b/app/src/main/kotlin/com/mochyy/mochymusic/playback/MusicService.kt
+@@ -5907,7 +5907,7 @@ class MusicService :
+         val track = trackQueryOf(mediaId) ?: return null
+         val result = module.resolve(track, sourceModules.picks(module.info.id))
+         return (result as? com.mochyy.mochymusic.module.ResolveResult.Found)?.stream
+-            ?.let(com.mochyy.mochymusic.modules.security.ModuleUrlGuard::sanitizeStream)
++            ?.let { com.mochyy.mochymusic.modules.security.ModuleUrlGuard.sanitizeStream(it, module.info.id) }
+             ?.takeIf { com.mochyy.mochymusic.modules.DeviceDecoders.canPlay(it) }
+     }
+ 
+diff --git a/app/src/test/kotlin/com/mochyy/mochymusic/modules/security/OwnModuleFileTest.kt b/app/src/test/kotlin/com/mochyy/mochymusic/modules/security/OwnModuleFileTest.kt
+new file mode 100644
+index 0000000..c3339ba
+--- /dev/null
++++ b/app/src/test/kotlin/com/mochyy/mochymusic/modules/security/OwnModuleFileTest.kt
+@@ -0,0 +1,43 @@
++package com.mochyy.mochymusic.modules.security
++
++import com.mochyy.mochymusic.module.MatchedTrack
++import com.mochyy.mochymusic.module.SourceStream
++import com.mochyy.mochymusic.module.StreamFormat
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Test
++import java.io.File
++import kotlin.io.path.createTempDirectory
++
++class OwnModuleFileTest {
++    private val root = createTempDirectory("module_data").toFile().also { ModuleUrlGuard.moduleDataRoot = it }
++    private val deezerFile = File(root, "deezer/deezer_audio/1.mp3").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
++    private val otherFile = File(root, "other/secret.txt").apply { parentFile!!.mkdirs(); writeText("x") }
++
++    private fun stream(url: String) = SourceStream(url, StreamFormat.Progressive, mapOf("Cookie" to "a=b"), null, "Deezer", "MP3 320",
++        MatchedTrack("1", "t", "a", null, null, 1f))
++
++    @Test fun `a module's own file plays, without headers`() {
++        val safe = ModuleUrlGuard.sanitizeStream(stream("file://" + deezerFile.absolutePath), "deezer")
++        assertNotNull(safe)
++        assertEquals(emptyMap<String, String>(), safe!!.headers)
++    }
++
++    @Test fun `another module's file is refused`() =
++        assertNull(ModuleUrlGuard.sanitizeStream(stream("file://" + otherFile.absolutePath), "deezer"))
++
++    @Test fun `climbing out of the folder is refused`() =
++        assertNull(ModuleUrlGuard.sanitizeStream(stream("file://" + root.absolutePath + "/deezer/../other/secret.txt"), "deezer"))
++
++    @Test fun `a file without the module id is refused, as before`() =
++        assertNull(ModuleUrlGuard.sanitizeStream(stream("file://" + deezerFile.absolutePath)))
++
++    @Test fun `a missing file is refused`() =
++        assertNull(ModuleUrlGuard.sanitizeStream(stream("file://" + root.absolutePath + "/deezer/nope.mp3"), "deezer"))
++
++    @Test fun `https still goes through the old check`() {
++        assertNotNull(ModuleUrlGuard.sanitizeStream(stream("https://cdn.example.com/a.mp3"), "deezer"))
++        assertNull(ModuleUrlGuard.sanitizeStream(stream("http://127.0.0.1/a.mp3"), "deezer"))
++    }
++}
+diff --git a/settings.gradle.kts b/settings.gradle.kts
+index 62eced9..bf99113 100644
+--- a/settings.gradle.kts
++++ b/settings.gradle.kts
+@@ -41,6 +41,7 @@ include(":modules:bridge")
+ include(":modules:applemusic")
+ include(":modules:monochrome")
+ include(":modules:jiosaavn")
++include(":modules:deezer")
+ 
+ 
+ // local newpipe extractor
