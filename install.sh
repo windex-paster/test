@@ -3,9 +3,15 @@
 #   1. copies this module to <mochy>/modules/deezer
 #   2. applies docs/mochy-app.patch (settings include, app dependency, ModuleRegistry, file:// rule, test)
 # Usage: ./install.sh /path/to/GeneMusic
+# Works from a clone of this repo (module files at the root) and from the release zip
+# (module files under modules/deezer/).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+SRC="$HERE"
+if [ -f "$HERE/modules/deezer/build.gradle.kts" ]; then
+    SRC="$HERE/modules/deezer"
+fi
 DEST="${1:?usage: ./install.sh /path/to/your/mochy/checkout}"
 DEST="$(cd "$DEST" && pwd)"
 PATCH="$HERE/docs/mochy-app.patch"
@@ -27,8 +33,8 @@ fi
 git -C "$DEST" apply --check "$PATCH"
 
 mkdir -p "$DEST/modules/deezer"
-cp "$HERE/build.gradle.kts" "$HERE/pack.json" "$DEST/modules/deezer/"
-cp -R "$HERE/src" "$DEST/modules/deezer/"
+cp "$SRC/build.gradle.kts" "$SRC/pack.json" "$DEST/modules/deezer/"
+cp -R "$SRC/src" "$DEST/modules/deezer/"
 git -C "$DEST" apply "$PATCH"
 
 echo "Deezer module installed in $DEST/modules/deezer and docs/mochy-app.patch applied."

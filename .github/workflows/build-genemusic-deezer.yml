@@ -1,0 +1,126 @@
+# Собирает GeneMusic (форк Mochy Music от realidkroo) с модулем Deezer из этого репозитория:
+#   1. клонирует базу (по умолчанию windex-paster/GeneMusic, коммит 3071023, он публичный);
+#   2. ставит модуль через ./install.sh (modules/deezer + docs/mochy-app.patch);
+#   3. гоняет тесты модуля и тесты модулей приложения;
+#   4. собирает arm64FossDebug APK (debug-подпись, ключ генерируется в раннере) и выкладывает его artifact-ом.
+# Mochy Music: https://github.com/realidkroo/mochy-music (GPL-3.0).
+name: Build GeneMusic + Deezer
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        description: "База Mochy (owner/repo)"
+        default: "windex-paster/GeneMusic"
+      base_ref:
+        description: "Коммит или ветка базы"
+        default: "3071023fc795e3f54387b7ccb220c36afcf941b5"
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+
+permissions:
+  contents: read
+
+env:
+  BASE_REPO: ${{ inputs.base_repo || 'windex-paster/GeneMusic' }}
+  BASE_REF: ${{ inputs.base_ref || '3071023fc795e3f54387b7ccb220c36afcf941b5' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout module (this repo)
+        uses: actions/checkout@v4
+        with:
+          path: module
+
+      - name: Checkout Mochy base
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BASE_REPO }}
+          ref: ${{ env.BASE_REF }}
+          path: app
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK packages (platform 37, NDK 27.0.12077973, CMake 3.22.1)
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-37.0" "ndk;27.0.12077973" "cmake;3.22.1" > /tmp/sdkm.log 2>&1 || { tail -30 /tmp/sdkm.log; exit 1; }
+          # compileSdk = 37 ищет platforms/android-37, а SDK ставит android-37.0: делаем копию с тем же содержимым
+          P="$ANDROID_HOME/platforms"
+          if [ ! -d "$P/android-37" ] && [ -d "$P/android-37.0" ]; then
+            cp -r "$P/android-37.0" "$P/android-37"
+            sed -i 's/platforms;android-37\.0/platforms;android-37/; s#<api-level>37\.0</api-level>#<api-level>37</api-level>#' "$P/android-37/package.xml"
+            sed -i 's/^AndroidVersion.ApiLevel=37\.0$/AndroidVersion.ApiLevel=37/' "$P/android-37/source.properties"
+          fi
+          ls "$P"
+
+      - name: Debug keystore
+        run: |
+          mkdir -p ~/.android
+          [ -f ~/.android/debug.keystore ] || keytool -genkey -v -keystore ~/.android/debug.keystore \
+            -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Install Deezer module (install.sh)
+        run: |
+          chmod +x module/install.sh app/gradlew
+          module/install.sh "$GITHUB_WORKSPACE/app"
+          git -C app status --short
+
+      - name: Tests (module + app modules)
+        working-directory: app
+        run: >
+          ./gradlew --no-configuration-cache --console=plain
+          :modules:deezer:test
+          :app:testArm64FossDebugUnitTest --tests "com.mochyy.mochymusic.modules.*"
+
+      - name: Build arm64FossDebug APK
+        working-directory: app
+        run: ./gradlew --no-configuration-cache --console=plain :app:assembleArm64FossDebug
+
+      - name: Check DeezerModule is in the APK, sha256
+        working-directory: app
+        run: |
+          APK=$(ls app/build/outputs/apk/arm64Foss/debug/*.apk | head -1)
+          unzip -p "$APK" 'classes*.dex' | grep -a -c 'com/mochyy/modules/deezer/DeezerModule' > /tmp/hits || true
+          echo "DeezerModule hits in dex: $(cat /tmp/hits)"
+          [ "$(cat /tmp/hits)" -gt 0 ]
+          BASE_SHA=$(git rev-parse HEAD)
+          {
+            echo "### GeneMusic + Deezer"
+            echo "- base: \`$BASE_REPO@$BASE_SHA\`"
+            echo "- module: \`$GITHUB_REPOSITORY@$GITHUB_SHA\`"
+            echo "- APK: \`$(basename "$APK")\` (debug-подпись), sha256 \`$(sha256sum "$APK" | cut -d' ' -f1)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            app/modules/deezer/build/test-results/
+            app/app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: genemusic-deezer-arm64-foss-debug
+          path: app/app/build/outputs/apk/arm64Foss/debug/*.apk
+          retention-days: 30

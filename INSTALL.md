@@ -17,6 +17,20 @@ cd /путь/к/GeneMusic
 меняет. Если папка `modules/deezer` уже есть или патч уже применён, он останавливается и ничего
 не трогает.
 
+## Готовая сборка (скачать, ничего не собирая)
+
+- **Release** [`v0.1.0-deezer`](https://github.com/windex-paster/test/releases/tag/v0.1.0-deezer):
+  - `genemusic-3071023-deezer-arm64-foss-debug.apk`: GeneMusic `3071023` с модулем, debug-подпись, только arm64;
+  - `mochy-deezer-module-v0.1.0.zip`: `modules/deezer/`, `docs/mochy-app.patch`, `install.sh`, `INSTALL.md`.
+    Распакуй его и запусти `./install.sh /путь/к/GeneMusic`: скрипт сам возьмёт файлы из `modules/deezer/`;
+  - `SHA256SUMS.txt`: контрольные суммы.
+- **Actions**: workflow `Build GeneMusic + Deezer` (`.github/workflows/build-genemusic-deezer.yml`) запускается
+  при push в `main` и вручную (Actions → Build GeneMusic + Deezer → Run workflow; там можно указать другую
+  базу и коммит). Он клонирует `windex-paster/GeneMusic` (по умолчанию `3071023`), ставит модуль через
+  `install.sh`, гоняет тесты и собирает APK. APK лежит в artifact `genemusic-deezer-arm64-foss-debug`
+  на странице запуска. Debug-ключ каждый раз новый, поэтому APK из разных запусков не ставится поверх
+  друг друга без удаления (данные приложения при этом сотрутся).
+
 ## Вручную (то же самое)
 
 1. Создай папку `GeneMusic/modules/deezer/` и скопируй туда из этого репозитория
