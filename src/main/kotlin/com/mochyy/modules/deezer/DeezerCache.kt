@@ -3,75 +3,67 @@ package com.mochyy.modules.deezer
 import java.io.File
 
 /**
- * Simple disk cache for decrypted Deezer tracks.
+ * Disk cache for decrypted Deezer tracks, in the folder Mochy gives this module
+ * ([com.mochyy.mochymusic.module.ModuleHost.folder], `files/module_data/deezer` in the app).
  *
- * Stores decrypted audio in the app's internal cache directory, keyed by track ID.
- * Prevents redundant downloads & re-decryption during a listening session.
+ * Keyed by track id and format, so a replay or a seek back doesn't download and decrypt again.
+ * Kept under [maxBytes] by dropping the least recently used files.
  */
-object DeezerCache {
+class DeezerCache(root: File, private val maxBytes: Long = DEFAULT_MAX_BYTES) {
 
-    private var cacheDir: File? = null
-    private const val MAX_CACHE_MB = 500L
-    private const val DIR_NAME = "deezer_audio"
+    val dir: File = File(root, DIR_NAME)
 
     /**
-     * Initialize with the application's cache directory.
-     * Called once by [DeezerModule] on startup.
-     */
-    fun init(appCacheDir: File) {
-        cacheDir = File(appCacheDir, DIR_NAME).also { it.mkdirs() }
-    }
-
-    /**
-     * Write decrypted track bytes to cache. Returns the cache File.
+     * Writes decrypted bytes and returns the file. Written to a temp name first and renamed, so a
+     * half-written file is never mistaken for a cached track.
      */
     fun writeTrack(trackId: Long, data: ByteArray, extension: String): File {
-        val dir = requireDir()
-        val file = File(dir, "${trackId}.$extension")
-        file.writeBytes(data)
-        trimIfNeeded()
+        dir.mkdirs()
+        val file = fileFor(trackId, extension)
+        val temp = File(dir, "${file.name}.part")
+        temp.writeBytes(data)
+        if (!temp.renameTo(file)) {
+            file.delete()
+            if (!temp.renameTo(file)) {
+                temp.delete()
+                throw java.io.IOException("Couldn't save ${file.name} in the module folder")
+            }
+        }
+        trimIfNeeded(keep = file)
         return file
     }
 
-    /**
-     * Check if a track is already cached.
-     */
+    /** the cached file, touched as just used; null when it isn't there */
     fun getCached(trackId: Long, extension: String): File? {
-        val dir = cacheDir ?: return null
-        val file = File(dir, "${trackId}.$extension")
-        return if (file.exists() && file.length() > 0) file else null
+        val file = fileFor(trackId, extension)
+        if (!file.isFile || file.length() == 0L) return null
+        file.setLastModified(System.currentTimeMillis())
+        return file
     }
 
-    /**
-     * Clear all cached audio files.
-     */
+    /** removes every cached track */
     fun clear() {
-        cacheDir?.listFiles()?.forEach { it.delete() }
+        dir.listFiles()?.forEach { it.delete() }
     }
 
-    /**
-     * Evict oldest files when cache exceeds MAX_CACHE_MB.
-     */
-    private fun trimIfNeeded() {
-        val dir = cacheDir ?: return
-        val files = dir.listFiles() ?: return
-        val totalBytes = files.sumOf { it.length() }
-        val maxBytes = MAX_CACHE_MB * 1024 * 1024
+    fun sizeBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 
-        if (totalBytes <= maxBytes) return
+    private fun fileFor(trackId: Long, extension: String) = File(dir, "$trackId.$extension")
 
-        // Sort by last-modified ascending (oldest first) and delete until under limit
-        val sorted = files.sortedBy { it.lastModified() }
-        var freed = 0L
-        val excess = totalBytes - maxBytes
-
-        for (file in sorted) {
-            if (freed >= excess) break
-            freed += file.length()
+    /** drops the oldest files (least recently written or used) until under [maxBytes] */
+    private fun trimIfNeeded(keep: File) {
+        val files = dir.listFiles()?.filter { it.isFile && it != keep } ?: return
+        var total = files.sumOf { it.length() } + keep.length()
+        if (total <= maxBytes) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= maxBytes) break
+            total -= file.length()
             file.delete()
         }
     }
 
-    private fun requireDir(): File =
-        cacheDir ?: throw IllegalStateException("DeezerCache not initialized. Call init() first.")
+    companion object {
+        const val DIR_NAME = "deezer_audio"
+        const val DEFAULT_MAX_BYTES = 500L * 1024 * 1024
+    }
 }
