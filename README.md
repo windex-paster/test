@@ -9,10 +9,10 @@ It is written against Mochy's real module contract, `:modules:api` (`SourceModul
 `ModuleHost.http` (Mochy's own client, proxy and DNS settings), the ARL lives in
 `ModuleHost.storage`, and decrypted files in `ModuleHost.folder`.
 
-> **Status:** the module compiles against Mochy's `:modules:api` and its unit tests pass against a
-> fake Deezer. Playback inside Mochy needs one change in the app (Mochy currently drops any
-> `file://` stream): see [docs/MOCHY_INTEGRATION.md](docs/MOCHY_INTEGRATION.md) and
-> [docs/mochy-app.patch](docs/mochy-app.patch). Not yet tried against the real Deezer or on a phone.
+> **Status:** the module's 25 unit tests pass against a fake Deezer. With `docs/mochy-app.patch`
+> applied, the Mochy app (GeneMusic `3071023` and mochy-music `fda4661`) builds into an arm64 debug
+> APK and its module tests pass. Not yet tried with a real Deezer account or on a phone:
+> see [INSTALL.md](INSTALL.md) (Russian) and [docs/MOCHY_INTEGRATION.md](docs/MOCHY_INTEGRATION.md).
 
 ## Architecture
 
@@ -54,17 +54,15 @@ saying which call refused.
 
 ## Adding it to Mochy
 
-1. Put this repository at `modules/deezer` in a Mochy checkout (a git submodule or a copy).
-2. Apply [docs/mochy-app.patch](docs/mochy-app.patch) (`git apply docs/mochy-app.patch` from the
-   Mochy root, made against realidkroo/mochy-music `fda4661`). It does three things:
-   - `settings.gradle.kts`: `include(":modules:deezer")`, and the app depends on it;
-   - `ModuleRegistry`: `DeezerModule()` joins the built-in modules;
-   - `ModuleUrlGuard.sanitizeStream`: accepts a `file://` stream when the file is inside that same
-     module's own folder (`files/module_data/<id>`), so the decrypted file can play.
-3. Build Mochy, open Settings → Modules → Deezer, paste the ARL, turn it on, drag it where you
-   want it in the order.
+```sh
+./install.sh /path/to/GeneMusic      # copies the module to modules/deezer and applies docs/mochy-app.patch
+```
 
-Details and what is still unchecked: [docs/MOCHY_INTEGRATION.md](docs/MOCHY_INTEGRATION.md).
+Step by step (in Russian), and what was built and tested: [INSTALL.md](INSTALL.md). The patch adds
+`include(":modules:deezer")`, the app dependency, `DeezerModule()` in `ModuleRegistry`'s built-in
+list, a `ModuleUrlGuard` rule that lets a `file://` stream through only from that module's own
+folder (`files/module_data/<id>`), and 6 tests of that rule. Then open Settings → Modules → Deezer,
+paste the ARL, turn it on and drag it where you want it in the order.
 
 ## Getting an ARL Token
 
